@@ -1,6 +1,6 @@
 # Depth Anything V3 TensorRT ROS 2 - Complete System
 
-A comprehensive ROS 2 system for Depth Anything V3 monocular depth estimation using TensorRT acceleration. Supports real-time camera processing, video file analysis, and standalone demos with 3D point cloud visualization.
+A comprehensive ROS 2 system for Depth Anything V3 monocular depth estimation using TensorRT acceleration. Supports real-time camera processing, video file analysis, standalone demos, RealSense depth fusion, and quantitative depth accuracy evaluation.
 
 ## 🎥 Demo Video
 
@@ -14,6 +14,9 @@ https://github.com/user-attachments/assets/d119d3b8-bba1-43a3-9f86-75db24e01235
 - **TensorRT Acceleration** - Optimized inference with FP16/FP32 precision
 - **3D Point Cloud Generation** - RGB-colored point clouds from metric depth
 - **Performance Optimization** - Configurable resolution scaling for faster inference
+- **Depth Fusion** - Per-pixel fusion of RealSense (accurate ≤ 3 m) and DA3 (fills beyond 3 m)
+- **Depth Accuracy Evaluation** - Quantitative comparison of DA3 vs RealSense ground-truth (MAE, RMSE, AbsRel, δ<1.25)
+- **Point Cloud Accuracy Evaluation** - Nearest-neighbour distance metrics between estimated and reference point clouds
 
 ## 📋 Table of Contents
 
@@ -27,6 +30,8 @@ https://github.com/user-attachments/assets/d119d3b8-bba1-43a3-9f86-75db24e01235
 - [Troubleshooting](#troubleshooting)
 - [Topics and Parameters](#topics-and-parameters)
 - [License](#license)
+
+> **Fork notice**: This repository is a fork of [ika-rwth-aachen/ros2-depth-anything-v3-trt](https://github.com/ika-rwth-aachen/ros2-depth-anything-v3-trt) with additional nodes for depth fusion and accuracy evaluation developed at HQIIT Lab.
 
 ## 🖥️ System Requirements
 
@@ -134,8 +139,8 @@ mkdir -p ~/ros2_ws/src
 cd ~/ros2_ws/src
 
 # Clone repository
-git clone https://github.com/YOUR_USERNAME/ros2-depth-anything-v3-trt.git
-cd ros2-depth-anything-v3-trt
+git clone git@github.com:OrionWongg/DA3-ros2.git
+cd DA3-ros2
 ```
 
 ### 2. Download Model
@@ -188,7 +193,7 @@ cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
 Process live camera feed and visualize 3D point cloud in RViz2:
 
 ```bash
-cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
+cd ~/ros2_ws/src/DA3-ros2
 USE_CALIBRATION=1 ./test_single_camera_fast.sh
 ```
 
@@ -197,7 +202,7 @@ USE_CALIBRATION=1 ./test_single_camera_fast.sh
 Process multiple cameras simultaneously with point cloud fusion:
 
 ```bash
-cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
+cd ~/ros2_ws/src/DA3-ros2
 
 # 2-camera system (STABLE - Recommended)
 USE_CALIBRATION=1 ./run_2cameras_fast.sh
@@ -227,7 +232,7 @@ USE_CALIBRATION=1 ./run_final_system_fast.sh
 Analyze video files with loop playback:
 
 ```bash
-cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
+cd ~/ros2_ws/src/DA3-ros2
 ./run_video_depth.sh /path/to/your/video.mp4
 
 # Or use the demo video
@@ -244,7 +249,7 @@ cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
 OpenCV-based demo without ROS:
 
 ```bash
-cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
+cd ~/ros2_ws/src/DA3-ros2
 ./run_standalone_demo.sh
 ```
 
@@ -252,13 +257,98 @@ cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
 - Press 's' to save current frame
 - Press 'q' or ESC to quit
 
-### Mode 5: Camera + Depth + PointCloud RTSP Streaming
+### Mode 5: Depth Fusion (RealSense + DA3)
+
+Fuses RealSense aligned depth (accurate ≤ 3 m) with DA3 predicted depth (fills regions beyond 3 m) into a single dense 32FC1 depth map.
+
+**Prerequisites:** RealSense ROS 2 driver and DA3 inference node must be running.
+
+```bash
+source install/setup.bash
+
+# Start RealSense driver + DA3 inference first, then:
+ros2 launch depth_anything_v3 depth_fusion.launch.py
+
+# Override the RealSense/DA3 handoff threshold (default 3.0 m):
+ros2 launch depth_anything_v3 depth_fusion.launch.py gt_max_depth:=5.0
+
+# Replay from a ROS 2 bag:
+ros2 bag play <bag_path> &
+ros2 launch depth_anything_v3 depth_fusion.launch.py
+```
+
+**Published Topics:**
+| Topic | Type | Description |
+|---|---|---|
+| `/depth_fusion/output/fused_depth` | sensor_msgs/Image (32FC1) | Fused metric depth [m] |
+| `/depth_fusion/output/fused_depth_vis` | sensor_msgs/Image (bgr8) | JET false-colour visualisation |
+
+**Key Parameters:**
+| Parameter | Default | Description |
+|---|---|---|
+| `gt_max_depth` | 3.0 | Threshold [m]: RealSense below, DA3 above |
+| `blend_range` | 0.5 | Blending width [m] around the threshold |
+| `vis_max_depth` | 10.0 | Max depth for false-colour visualisation |
+
+---
+
+### Mode 6: Depth Accuracy Evaluation
+
+Quantitatively evaluates DA3 predictions against RealSense aligned depth ground-truth. Reports MAE, RMSE, AbsRel, SqRel, log-RMSE, and δ<1.25 thresholds.
+
+```bash
+source install/setup.bash
+
+# Launch DA3 inference + evaluation together (requires RealSense running):
+ros2 launch depth_anything_v3 depth_accuracy_eval.launch.py \
+    engine_path:=/path/to/DA3METRIC-LARGE.fp16-batch1.engine
+
+# Standalone evaluation node only (when DA3 is already running):
+ros2 launch depth_anything_v3 depth_accuracy_eval_standalone.launch.py
+
+# Replay from a ROS 2 bag:
+ros2 bag play <bag_path> &
+ros2 launch depth_anything_v3 depth_accuracy_eval.launch.py \
+    engine_path:=/path/to/DA3METRIC-LARGE.fp16-batch1.engine
+```
+
+**Input Topics:**
+| Topic | Type | Description |
+|---|---|---|
+| `~/input/pred_depth` | sensor_msgs/Image (32FC1) | DA3 predicted depth [m] |
+| `~/input/gt_depth` | sensor_msgs/Image (16UC1) | RealSense aligned depth [mm] |
+
+**Output Topics:**
+| Topic | Type | Description |
+|---|---|---|
+| `~/output/error_image` | sensor_msgs/Image (bgr8) | Colour-mapped \|pred−gt\| image |
+| `~/output/comparison_image` | sensor_msgs/Image (bgr8) | Side-by-side pred \| gt \| error |
+| `~/output/metrics` | std_msgs/Float64MultiArray | Numeric metrics array |
+| `~/output/metrics_text` | std_msgs/String | Human-readable metrics |
+
+**Reported Metrics:** MAE · RMSE · AbsRel · SqRel · log-RMSE · δ<1.25 · δ<1.25² · δ<1.25³
+
+---
+
+### Mode 7: Point Cloud Accuracy Evaluation
+
+Evaluates geometric accuracy of the estimated point cloud against a reference (e.g. lidar or RealSense) using nearest-neighbour distance metrics.
+
+```bash
+source install/setup.bash
+
+ros2 launch depth_anything_v3 point_cloud_accuracy_eval.launch.py
+```
+
+---
+
+### Mode 8: Camera + Depth + PointCloud RTSP Streaming
 
 Compose point cloud (top), camera image (bottom-left), and depth image (bottom-right),
 then stream as H264 RTSP:
 
 ```bash
-cd ~/ros2_ws/src/ros2-depth-anything-v3-trt
+cd ~/ros2_ws/src/DA3-ros2
 ./run_camera_depth_rtsp.sh
 ```
 
@@ -353,10 +443,7 @@ ros2 launch depth_anything_v3 gmsl_multi_camera_fusion.launch.py \
 - `/fused_point_cloud` - Fused point cloud in base_link frame
 
 **See Also:**
-- [GPU_OPTIMIZATION.md](GPU_OPTIMIZATION.md) - GPU memory optimization guide
-- [SYSTEM_STATUS.md](SYSTEM_STATUS.md) - System status and configuration
-- [FISHEYE_CAMERA.md](FISHEYE_CAMERA.md) - Fisheye camera calibration
-- [RVIZ_GUIDE.md](RVIZ_GUIDE.md) - RViz visualization guide
+- [CAMERA_CALIBRATION_FILE.md](CAMERA_CALIBRATION_FILE.md) - Camera calibration guide
 
 ### 3. Camera Depth Estimation (Legacy)
 
@@ -426,7 +513,36 @@ ros2 launch depth_anything_v3 video_depth_rviz.launch.py \
 - Frame saving with 's' key
 - No ROS dependencies required
 
-### 6. Camera Mosaic RTSP Streaming
+### 6. Depth Fusion
+
+See [Mode 5: Depth Fusion](#mode-5-depth-fusion-realsense--da3) in Quick Start for full instructions.
+
+**Launch:**
+```bash
+source install/setup.bash
+ros2 launch depth_anything_v3 depth_fusion.launch.py
+```
+
+### 7. Depth Accuracy Evaluation
+
+See [Mode 6: Depth Accuracy Evaluation](#mode-6-depth-accuracy-evaluation) in Quick Start for full instructions.
+
+**Launch:**
+```bash
+source install/setup.bash
+ros2 launch depth_anything_v3 depth_accuracy_eval.launch.py \
+  engine_path:=/path/to/DA3METRIC-LARGE.fp16-batch1.engine
+```
+
+### 8. Point Cloud Accuracy Evaluation
+
+**Launch:**
+```bash
+source install/setup.bash
+ros2 launch depth_anything_v3 point_cloud_accuracy_eval.launch.py
+```
+
+### 9. Camera Mosaic RTSP Streaming
 
 **One-line launch:**
 ```bash
@@ -726,12 +842,14 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 
 This project builds upon:
 - [Depth Anything V3](https://github.com/ByteDance-Seed/depth-anything-3) - Original depth estimation model
-- [ROS 2 MoGE TRT](https://github.com/ika-rwth-aachen/ros2-moge-trt) - TensorRT ROS 2 integration
+- [ros2-depth-anything-v3-trt](https://github.com/ika-rwth-aachen/ros2-depth-anything-v3-trt) - Upstream TensorRT ROS 2 integration by ika-rwth-aachen
 - [ika-rwth-aachen](https://github.com/ika-rwth-aachen) - Institute for Automotive Engineering
+
+New nodes (`depth_fusion`, `depth_accuracy_eval`, `point_cloud_accuracy_eval`) were developed at HKU Lab.
 
 ## 📧 Contact
 
-For questions or issues, please open an issue on GitHub or contact the maintainers.
+For questions or issues, please open an issue on [GitHub](https://github.com/OrionWongg/DA3-ros2).
 
 ## 🌟 Citation
 
